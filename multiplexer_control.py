@@ -1,51 +1,75 @@
-from Keithley_controls import *
-from requirements import *
+"""6-channel serial multiplexer control.
 
-mux_commands = [
-    "AA0100000000BB", "AA0100000100BB",  # Pixel 1
-    "AA0101000000BB", "AA0101000100BB",  # Pixel 2
-    "AA0102000000BB", "AA0102000100BB",  # Pixel 3
-    "AA0103000000BB", "AA0103000100BB",  # Pixel 4
-    "AA0104000000BB", "AA0104000100BB",  # Pixel 5
-    "AA0105000000BB", "AA0105000100BB"  # Pixel 6
+Single source of truth for the mux hex codes (unchanged from the original).
+Pixels are numbered 0-5 in code and shown as 1-6 in the GUIs.
+"""
+import logging
+import time
+
+import serial
+
+log = logging.getLogger(__name__)
+
+PIXEL_COUNT = 6
+BAUD = 115200
+DEFAULT_SETTLE = 2.0  # seconds to wait after each switch during measurements
+
+MUX_ON = [
+    "AA0100000000BB",  # Pixel 1
+    "AA0101000000BB",  # Pixel 2
+    "AA0102000000BB",  # Pixel 3
+    "AA0103000000BB",  # Pixel 4
+    "AA0104000000BB",  # Pixel 5
+    "AA0105000000BB",  # Pixel 6
+]
+MUX_OFF = [
+    "AA0100000100BB",  # Pixel 1
+    "AA0101000100BB",  # Pixel 2
+    "AA0102000100BB",  # Pixel 3
+    "AA0103000100BB",  # Pixel 4
+    "AA0104000100BB",  # Pixel 5
+    "AA0105000100BB",  # Pixel 6
 ]
 
 
-def serialopen(port):
-    global ser
-    try:
-        ser = serial.Serial(port=port, baudrate=115200, bytesize=serial.EIGHTBITS, parity=serial.PARITY_NONE)
-    except:
-        pass
+class Multiplexer:
+    def __init__(self, port):
+        """Open the mux serial port. Raises serial.SerialException on failure."""
+        self.port = port
+        self.ser = serial.Serial(
+            port=port, baudrate=BAUD,
+            bytesize=serial.EIGHTBITS, parity=serial.PARITY_NONE,
+        )
+
+    @property
+    def is_open(self):
+        return self.ser.is_open
+
+    def close(self):
+        self.ser.close()
+
+    def send(self, hex_command, settle=0.0):
+        self.ser.write(bytes.fromhex(hex_command))
+        if settle:
+            time.sleep(settle)
+
+    def pixel_on(self, pixel, settle=0.0):
+        _check(pixel)
+        log.info("Selecting pixel %d", pixel + 1)
+        self.send(MUX_ON[pixel], settle)
+
+    def pixel_off(self, pixel, settle=0.0):
+        _check(pixel)
+        log.info("Turning off pixel %d", pixel + 1)
+        self.send(MUX_OFF[pixel], settle)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
 
-def muxoperation(ser, value):
-    f = bytes.fromhex(value)
-    ser.write(f)
-    time.sleep(2)
-
-
-def select_pixel(ser, pixel_number, turn_off=False):
-    '''
-    Selects or turns off a specific pixel using the multiplexer.
-
-    Parameters:
-    - ser (serial.Serial): The serial port for multiplexer control.
-    - pixel_number (int): The number of the pixel to be selected or turned off.
-    - turn_off (bool): If True, the pixel will be turned off; otherwise, it will be selected.
-
-    Returns:
-    None
-    '''
-
-    if turn_off == False:
-        print(f"Turning off Pixel {pixel_number}")
-        # Here, you should send the "turn off" command specific to the pixel
-        turn_off_command = f"AA010{pixel_number}000100BB"
-        muxoperation(ser, turn_off_command)
-    else:
-        print(f"Selecting Pixel {pixel_number}")
-        # Here, you should send the "turn on" command specific to the pixel
-        turn_on_command = f"AA010{pixel_number}000000BB"
-        print(turn_on_command)
-        muxoperation(ser, turn_on_command)
+def _check(pixel):
+    if not 0 <= pixel < PIXEL_COUNT:
+        raise ValueError(f"pixel must be 0-{PIXEL_COUNT - 1}, got {pixel}")

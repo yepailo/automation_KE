@@ -1,380 +1,255 @@
 # -*- coding: utf-8 -*-
+"""Solar cell IV test GUI (Keithley + 6-channel multiplexer).
+
+Originally created on Wed Oct 18 12:29:52 2023, @author: WAVELABS-R90VZ50M
 """
-Created on Wed Oct 18 12:29:52 2023
+import logging
+import math
+import threading
+import tkinter as tk
+import tkinter.ttk as ttk
+from datetime import datetime
+from tkinter import messagebox
 
-@author: WAVELABS-R90VZ50M
-"""
+from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.figure import Figure
 
-from requirements import *
-from Keithley_controls import *
-from multiplexer_control import *
-from data_analysis import *
-def get_mpp(power_values):
-    mpp_index = np.argmax(power_values)
-    return mpp_index
+from analysis import add_page_heading, plot_new, save_data_to_file
+from control import Keithley
+from multiplexer_control import DEFAULT_SETTLE, PIXEL_COUNT, Multiplexer
 
-def mux(keithley, ser, pixel_count, start, stop, step,username):
-    '''
-    Coordinates measurements for multiple pixels by switching between them, performing sweeps, and saving data to text files.
+log = logging.getLogger(__name__)
 
-    Parameters:
-    - keithley (pyvisa.Resource): The Keithley device resource.
-    - ser (serial.Serial): The serial port for multiplexer control.
-    - pixel_count (int): The total number of pixels to be measured.
-    - num_sweeps (int): The number of voltage sweeps to perform.
-    - start (float): The starting voltage for the sweeps.
-    - stop (float): The ending voltage for the sweeps.
-    - step (float): The voltage step size.
+BG = "#9dceff"
+A4_INCHES = (8.27, 11.69)
+COM_PORTS = ["COM5", "COM3", "COM4", "COM31", "COM7"]
 
-    Saves data for each pixel in separate text files.
-    '''
-    pdf_file_path='plots.pdf'
-    # Calculate the number of subplots needed for the given pixel_count
-    num_rows = 3
+
+def run_iv_measurement(keithley, mux, pixel_count, start, stop, step, username,
+                       pdf_file_path="plots.pdf"):
+    """Sweep every pixel up and down, save one data file per pixel and
+    a PDF page with all IV curves. Returns the PDF path."""
     num_cols = 2
-    a4_width_inches = 8.27
-    a4_height_inches = 11.69
-    # Initialize the figure with dynamically determined layout
-    fig, ax = plt.subplots(nrows=num_rows, ncols=num_cols, figsize=(8, 6))
-    plt.subplots_adjust(wspace=0.3, hspace=0.5)
+    num_rows = max(3, math.ceil(pixel_count / num_cols))
+    # Figure (not pyplot) so this is safe to run outside the Tk main thread.
+    fig = Figure(figsize=A4_INCHES)
+    axes = fig.subplots(nrows=num_rows, ncols=num_cols, squeeze=False)
+    fig.subplots_adjust(wspace=0.3, hspace=0.5)
+
+    for pixel in range(pixel_count):
+        mux.pixel_on(pixel, settle=DEFAULT_SETTLE)
+        try:
+            v_up, i_up, _ = keithley.sweep(start, stop, step, direction=0)
+            v_down, i_down, _ = keithley.sweep(start, stop, step, direction=1)
+        finally:
+            mux.pixel_off(pixel, settle=DEFAULT_SETTLE)
+        voltages = v_up + v_down
+        currents = i_up + i_down
+        save_data_to_file(pixel, voltages, currents, username)
+        plot_new(voltages, currents, pixel, axes[pixel // num_cols, pixel % num_cols])
+
     with PdfPages(pdf_file_path) as pdf:
-        for pixel_number in range(0, pixel_count):
-            # Turn on the current pixel
-            select_pixel(ser, pixel_number, turn_off=True)
-            row_index = pixel_number // num_cols
-            col_index = pixel_number % num_cols
-            # Continue with voltage sweeps and data collection for the current pixel
-            voltage_values, current_values, time_values = sweep(keithley, start, stop, step,0)
-            voltage_values_d, current_values_d, time_values_d = sweep(keithley, start, stop, step,1)
-            print('start saving')
-            
-            
-            combined_voltage_values = voltage_values + voltage_values_d
-            combined_current_values = current_values + current_values_d
-            power_values=np.multiply(combined_voltage_values,combined_current_values)
-            # mpp_index= get_mpp(power_values)
-            # mpp_voltage = combined_voltage_values[mpp_index]
-            # mpp_current = combined_current_values[mpp_index]
-            
-            # Save data for the current pixel in a text file
-            save_data_to_file(pixel_number, combined_voltage_values, combined_current_values,username)
-            print('change mux')
-            # Turn off the current pixel after completing its measurements
-            select_pixel(ser, pixel_number, turn_off=False)   
-            plot_new(combined_voltage_values, combined_current_values, pixel_number, ax[row_index, col_index])
-        fig.set_size_inches(a4_width_inches, a4_height_inches)
-        pdf.savefig()
-        plt.close()       
+        pdf.savefig(fig)
     return pdf_file_path
+
 
 class DesignNewApp:
     def __init__(self, master=None):
-        # build ui
-        self.top_main = tk.Tk() if master is None else tk.Toplevel(master)
-        self.top_main.configure(background="#9dceff", height=600, width=600)
-        self.text_heading = tk.Text(self.top_main, name="text_heading")
-        self.top_main.title("Solar Cell test")
-        self.text_heading.configure(
-            background="#9dceff",
-            blockcursor=True,
-            font="{Calibri} 24 {bold}",
-            height=0,
-            state="disabled",
-            width=15,
-            wrap="word")
-        _text_ = 'SOLAR CELL TEST'
-        self.text_heading.configure(state="normal")
-        self.text_heading.insert("0.0", _text_)
-        self.text_heading.configure(state="disabled")
-        self.text_heading.place(anchor="nw", relx=0.26, rely=0.04, x=0, y=0)
-        self.username = ttk.Label(self.top_main, name="username")
-        self.username.configure(
-            background="#9dceff",
-            font="{Arial} 10 {bold}",
-            text='USER NAME')
-        self.username.place(anchor="nw", relx=0.04, rely=0.19, x=0, y=0)
-        self.username_entry = ttk.Entry(self.top_main, name="username_entry")
-        self.user_name = tk.StringVar()
-        self.username_entry.configure(
-            font="{Arial} 12 {}",
-            justify="left",
-            state="normal",
-            textvariable=self.user_name)
-        self.username_entry.place(anchor="nw", relx=0.19, rely=0.19, x=0, y=0)
-        self.s_voltage = ttk.Label(self.top_main, name="s_voltage")
-        self.s_voltage.configure(
-            background="#9dceff",
-            font="{Arial} 10 {}",
-            text='START VOLTAGE')
-        self.s_voltage.place(anchor="nw", relx=0.04, rely=0.45, x=0, y=0)
-        self.start_v = ttk.Entry(self.top_main, name="start_v")
-        self.start_voltage = tk.DoubleVar(value=-0.2)
-        self.start_v.configure(
-            font="{Arial} 10 {}",
-            justify="center",
-            textvariable=self.start_voltage)
-        _text_ = '-0.2'
-        self.start_v.delete("0", "end")
-        self.start_v.insert("0", _text_)
-        self.start_v.place(
-            anchor="nw",
-            relheight=0.04,
-            relwidth=0.09,
-            relx=0.23,
-            rely=0.45,
-            x=0,
-            y=0)
-        self.st_voltage = ttk.Label(self.top_main, name="st_voltage")
-        self.st_voltage.configure(
-            background="#9dceff",
-            font="{Arial} 10 {}",
-            text='STOP VOLTAGE')
-        self.st_voltage.place(anchor="nw", relx=0.04, rely=0.55, x=0, y=0)
-        self.stop_v = ttk.Entry(self.top_main, name="stop_v")
-        self.stop_voltage = tk.DoubleVar(value=1.2)
-        self.stop_v.configure(
-            font="{Arial} 10 {}",
-            justify="center",
-            textvariable=self.stop_voltage)
-        _text_ = '1.2'
-        self.stop_v.delete("0", "end")
-        self.stop_v.insert("0", _text_)
-        self.stop_v.place(
-            anchor="nw",
-            relheight=0.04,
-            relwidth=0.09,
-            relx=0.23,
-            rely=0.55,
-            x=0,
-            y=0)
-        self.sw_value = ttk.Label(self.top_main, name="sw_value")
-        self.sw_value.configure(
-            background="#9dceff",
-            font="{Arial} 10 {}",
-            text='SWEEP STEP')
-        self.sw_value.place(anchor="nw", relx=0.39, rely=0.45, x=0, y=0)
-        self.sweep_value = ttk.Entry(self.top_main, name="sweep_value")
-        self.sweep_voltage = tk.DoubleVar(value=0.2)
-        self.sweep_value.configure(
-            font="{Arial} 10 {}",
-            justify="center",
-            textvariable=self.sweep_voltage)
-        _text_ = '0.2'
-        self.sweep_value.delete("0", "end")
-        self.sweep_value.insert("0", _text_)
-        self.sweep_value.place(
-            anchor="nw",
-            relheight=0.04,
-            relwidth=0.09,
-            relx=0.57,
-            rely=0.45,
-            x=0,
-            y=0)
-        self.sweep_value.bind("<1>", self.ack, add="")
-        self.Sweep_butt = ttk.Button(self.top_main, name="sweep_butt")
-        self.Start_sweep = tk.StringVar(value='START SWEEP')
-        self.Sweep_butt.configure(
-            cursor="arrow",
-            state="disabled",
-            text='START SWEEP',
-            textvariable=self.Start_sweep)
-        self.Sweep_butt.place(anchor="nw", relx=0.39, rely=0.55, x=0, y=0)
-        self.Sweep_butt.configure(command=self.start_sweeping)
-        self.connect_main = ttk.Button(self.top_main, name="connect_main")
-        self.connect_device = tk.StringVar(value='CONNECT KEITHLEY')
-        self.connect_main.configure(
-            default="normal",
-            text='CONNECT KEITHLEY',
-            textvariable=self.connect_device)
-        self.connect_main.place(anchor="nw", relx=0.58, rely=0.19, x=0, y=0)
-        self.connect_main.configure(command=self.connect_keithley)
-        self.disconnect_main = ttk.Button(self.top_main, name="disconnect_main")
-        self.disconnect_device = tk.StringVar(value='DISCONNECT ALL')
-        self.disconnect_main.configure(
-            state="disabled",
-            text='DISCONNECT ALL',
-            textvariable=self.disconnect_device)
-        self.disconnect_main.place(anchor="nw", relx=0.58, rely=0.25, x=0, y=0)
-        self.disconnect_main.configure(command=self.disconnect_keithley)  
-        self.conn_mux = ttk.Button(self.top_main, name="conn_mux")
-        self.connect_mux = tk.StringVar(value='CONNECT MUX')
-        self.conn_mux.configure(
-            default="normal",
-            text='CONNECT MUX',
-            textvariable=self.connect_mux)
-        self.conn_mux.place(anchor="nw", relx=0.19, rely=0.26, x=0, y=0)
-        self.conn_mux.configure(command=self.connect_multiplexer)
-        self.separator1 = ttk.Separator(self.top_main, name="separator1")
-        self.separator1.configure(orient="horizontal")
-        self.separator1.place(
-            bordermode="inside",
-            height=5,
-            relheight=0.0,
-            relwidth=0.0,
-            relx=0.0,
-            rely=0.38,
-            width=600,
-            x=0,
-            y=0)
-        self.separator2 = ttk.Separator(self.top_main, name="separator2")
-        self.separator2.configure(orient="horizontal")
-        self.separator2.place(
-            bordermode="inside",
-            height=5,
-            relheight=0.0,
-            relwidth=0.0,
-            relx=0.0,
-            rely=0.65,
-            width=600,
-            x=0,
-            y=0)
-        text3 = tk.Text(self.top_main)
-        text3.configure(
-            background="#9dceff",
-            blockcursor=True,
-            borderwidth=0,
-            font="{Arial} 10 {}",
-            height=1,
-            relief="flat",
-            setgrid=False,
-            state="normal",
-            undo=False,
-            width=15)
-        _text_ = 'PIXEL Number'
-        text3.insert("0.0", _text_)
-        text3.place(anchor="nw", relx=0.1, rely=0.68, x=0, y=0)
-        self.muxnum = tk.IntVar(value=0)
-        __values = ['1', '2', '3', '4', '5', '6']
-        optionmenu3 = tk.OptionMenu(
-            self.top_main,
-            self.muxnum,
-            *__values,
-            command=self.selectmux)
-        optionmenu3.place(anchor="nw", relx=0.27, rely=0.68, x=0, y=0)
-        self.button = tk.Button(self.top_main, name="button")
-        self.on = tk.StringVar(value='ON')
-        self.button.configure(
-            activebackground="#ffffff",
-            activeforeground="#ffffff",
-            background="#008000",
-            font="{Arial} 9 {bold}",
-            text='ON',
-            textvariable=self.on)
-        self.button.place(anchor="nw", relx=0.22, rely=0.74, x=0, y=0)
-        self.button.configure(command=self.muxon)
-        self.buttoff1 = tk.Button(self.top_main, name="buttoff1")
-        self.off = tk.StringVar(value='OFF')
-        self.buttoff1.configure(
-            activebackground="#ffffff",
-            activeforeground="#ffffff",
-            background="#ff0000",
-            font="{Arial} 9 {bold}",
-            text='OFF',
-            textvariable=self.off)
-        self.buttoff1.place(anchor="nw", relx=0.35, rely=0.74, x=0, y=0)
-        self.buttoff1.configure(command=self.muxoff)
-        self.maincontrol = ttk.Label(self.top_main, name="maincontrol")
-        self.maincontrol.configure(
-            background="#9dceff",
-            font="{Arial} 14 {italic}",
-            text='MAIN\n    CONTROL\n')
-        self.maincontrol.place(anchor="nw", relx=0.74, rely=0.47, x=0, y=0)
-        self.manualcontrol = ttk.Label(self.top_main, name="manualcontrol")
-        self.manualcontrol.configure(
-            background="#9dceff",
-            font="{Arial} 14 {italic}",
-            text='MANUAL\n     CONTROL\n')
-        self.manualcontrol.place(anchor="nw", relx=0.74, rely=0.71, x=0, y=0)
-        self.manual_sweep = ttk.Button(self.top_main, name="manual_sweep")
-        self.manual_sweep.configure(
-            cursor="arrow",
-            state="disabled",
-            text='START MANUAL SWEEP',
-            textvariable=self.Start_sweep)
-        self.manual_sweep.place(anchor="nw", relx=0.20, rely=0.83, x=0, y=0)
-        self.manual_sweep.configure(command=self.start_manual_sweeping)
-        self.port = tk.StringVar(value='COM')
-        __values = ['COM5', 'COM3', 'COM4', 'COM31', 'COM7']
-        self.comport = tk.OptionMenu(
-            self.top_main,
-            self.port,
-            *__values,
-            command=self.comval)
-        self.comport.place(anchor="nw", relx=0.05, rely=0.26, x=0, y=0)
+        self.keithley = None
+        self.mux = None
+        self.busy = False
 
-        # Main widget
-        self.mainwindow = self.top_main
+        top = self.top_main = tk.Tk() if master is None else tk.Toplevel(master)
+        top.configure(background=BG, height=600, width=600)
+        top.title("Solar Cell test")
+        top.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        heading = tk.Text(top, background=BG, font="{Calibri} 24 {bold}",
+                          height=0, width=15, wrap="word")
+        heading.insert("0.0", "SOLAR CELL TEST")
+        heading.configure(state="disabled")
+        heading.place(anchor="nw", relx=0.26, rely=0.04)
+
+        # --- connection section -----------------------------------------
+        self._label("USER NAME", 0.04, 0.19, font="{Arial} 10 {bold}")
+        self.user_name = tk.StringVar()
+        ttk.Entry(top, font="{Arial} 12 {}", textvariable=self.user_name).place(
+            anchor="nw", relx=0.19, rely=0.19)
+
+        self.port = tk.StringVar(value="COM")
+        tk.OptionMenu(top, self.port, *COM_PORTS).place(anchor="nw", relx=0.05, rely=0.26)
+
+        self.conn_mux = ttk.Button(top, text="CONNECT MUX", command=self.connect_multiplexer)
+        self.conn_mux.place(anchor="nw", relx=0.19, rely=0.26)
+
+        self.connect_main = ttk.Button(top, text="CONNECT KEITHLEY", command=self.connect_keithley)
+        self.connect_main.place(anchor="nw", relx=0.58, rely=0.19)
+
+        self.disconnect_main = ttk.Button(top, text="DISCONNECT ALL", state="disabled",
+                                          command=self.disconnect_all)
+        self.disconnect_main.place(anchor="nw", relx=0.58, rely=0.25)
+
+        for rely in (0.38, 0.65):
+            ttk.Separator(top, orient="horizontal").place(
+                bordermode="inside", height=5, relx=0.0, rely=rely, width=600)
+
+        # --- sweep section ------------------------------------------------
+        self.start_voltage = self._number_entry("START VOLTAGE", -0.2, 0.04, 0.23, 0.45)
+        self.stop_voltage = self._number_entry("STOP VOLTAGE", 1.2, 0.04, 0.23, 0.55)
+        self.sweep_voltage = self._number_entry("SWEEP STEP", 0.2, 0.39, 0.57, 0.45)
+
+        self.Sweep_butt = ttk.Button(top, text="START SWEEP", state="disabled",
+                                     command=self.start_sweeping)
+        self.Sweep_butt.place(anchor="nw", relx=0.39, rely=0.55)
+
+        self._label("MAIN\n    CONTROL\n", 0.74, 0.47, font="{Arial} 14 {italic}")
+        self._label("MANUAL\n     CONTROL\n", 0.74, 0.71, font="{Arial} 14 {italic}")
+
+        # --- manual mux section -------------------------------------------
+        self._label("PIXEL Number", 0.1, 0.68)
+        self.muxnum = tk.IntVar(value=1)
+        tk.OptionMenu(top, self.muxnum, *range(1, PIXEL_COUNT + 1)).place(
+            anchor="nw", relx=0.27, rely=0.68)
+        tk.Button(top, text="ON", background="#008000", activebackground="#ffffff",
+                  activeforeground="#ffffff", font="{Arial} 9 {bold}",
+                  command=self.muxon).place(anchor="nw", relx=0.22, rely=0.74)
+        tk.Button(top, text="OFF", background="#ff0000", activebackground="#ffffff",
+                  activeforeground="#ffffff", font="{Arial} 9 {bold}",
+                  command=self.muxoff).place(anchor="nw", relx=0.35, rely=0.74)
+
+        self.manual_sweep = ttk.Button(top, text="START MANUAL SWEEP", state="disabled",
+                                       command=self.start_manual_sweeping)
+        self.manual_sweep.place(anchor="nw", relx=0.20, rely=0.83)
+
+        self.mainwindow = top
+
+    # --- widget helpers ---------------------------------------------------
+    def _label(self, text, relx, rely, font="{Arial} 10 {}"):
+        lbl = ttk.Label(self.top_main, text=text, background=BG, font=font)
+        lbl.place(anchor="nw", relx=relx, rely=rely)
+        return lbl
+
+    def _number_entry(self, text, default, label_x, entry_x, rely):
+        self._label(text, label_x, rely)
+        var = tk.DoubleVar(value=default)
+        ttk.Entry(self.top_main, font="{Arial} 10 {}", justify="center",
+                  textvariable=var).place(anchor="nw", relheight=0.04, relwidth=0.09,
+                                          relx=entry_x, rely=rely)
+        return var
 
     def run(self):
         self.mainwindow.mainloop()
 
-    def ack(self, event=None):
-        pass
-    
-    
-    def unlock_all(self):
-        if connected:
-            self.Sweep_butt.configure(state="normal")
-            self.manual_sweep.configure(state="normal")
+    # --- state ------------------------------------------------------------
+    def update_buttons(self):
+        ready = self.keithley is not None and self.mux is not None and not self.busy
+        state = "normal" if ready else "disabled"
+        self.Sweep_butt.configure(state=state)
+        self.manual_sweep.configure(state=state)
+        connected = self.keithley is not None or self.mux is not None
+        self.disconnect_main.configure(state="normal" if connected and not self.busy else "disabled")
+        self.connect_main.configure(state="normal" if self.keithley is None else "disabled")
+        self.conn_mux.configure(state="normal" if self.mux is None else "disabled")
 
-    def start_sweeping(self):
-        current_datetime = datetime.now()
-        current_date = current_datetime.strftime("%Y-%m-%d %H:%M:%S")
-        output_file_path = mux(keithley, ser, 6, self.start_voltage.get(),self.stop_voltage.get(), self.sweep_voltage.get(),self.user_name.get())
-        add_page_heading(output_file_path, "My Plots", self.user_name.get(), "Plots of pixels", current_date)
-
+    # --- connections ------------------------------------------------------
     def connect_keithley(self):
-        connect_keithley()
-        if connected:
-            self.connect_main.configure(state="disabled")
-            self.disconnect_main.configure(state="normal")
-        run_start_up_commands(keithley)
+        try:
+            self.keithley = Keithley.connect()
+            self.keithley.run_start_up_commands()
+        except Exception as e:
+            log.exception("Keithley connection failed")
+            if self.keithley is not None:
+                self.keithley.close()
+                self.keithley = None
+            messagebox.showerror("Keithley", f"Could not connect to the Keithley:\n{e}")
+        self.update_buttons()
 
     def connect_multiplexer(self):
-        k=self.port.get()
-        serialopen(k)
-        if ser.isOpen():
-            self.unlock_all()
-    
-    def disconnect_keithley(self):
+        port = self.port.get()
         try:
-         keithley.close()
-         connected=False
+            self.mux = Multiplexer(port)
         except Exception as e:
-          connected=True
-        if not connected:
-            self.connect_main.configure(state="normal")
-            self.disconnect_main.configure(state="disabled")
-            self.Sweep_butt.configure(state="disabled")
-            self.manual_sweep.configure(state="disabled")
-            ser.close()
-        
-    def selectmux(self, option):
-        pass
+            log.exception("Mux connection failed")
+            messagebox.showerror("Multiplexer", f"Could not open {port}:\n{e}")
+        self.update_buttons()
+
+    def disconnect_all(self):
+        for name in ("keithley", "mux"):
+            device = getattr(self, name)
+            if device is not None:
+                try:
+                    device.close()
+                except Exception:
+                    log.exception("Error closing %s", name)
+                setattr(self, name, None)
+        self.update_buttons()
+
+    def on_close(self):
+        if self.busy and not messagebox.askokcancel(
+                "Quit", "A measurement is running. Quit anyway?"):
+            return
+        self.disconnect_all()
+        self.top_main.destroy()
+
+    # --- measurement ------------------------------------------------------
+    def start_sweeping(self):
+        try:
+            start = self.start_voltage.get()
+            stop = self.stop_voltage.get()
+            step = self.sweep_voltage.get()
+        except tk.TclError:
+            messagebox.showerror("Sweep", "Start, stop and step must be numbers.")
+            return
+        if step <= 0 or stop <= start:
+            messagebox.showerror("Sweep", "Need step > 0 and stop > start.")
+            return
+        username = self.user_name.get()
+        current_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        def worker():
+            try:
+                pdf = run_iv_measurement(self.keithley, self.mux, PIXEL_COUNT,
+                                         start, stop, step, username)
+                final = add_page_heading(pdf, "My Plots", username,
+                                         "Plots of pixels", current_date)
+                self.top_main.after(0, lambda: self._sweep_finished(None, final))
+            except Exception as e:
+                log.exception("Measurement failed")
+                self.top_main.after(0, lambda e=e: self._sweep_finished(e, None))
+
+        # Run in a background thread so the window stays responsive.
+        self.busy = True
+        self.update_buttons()
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _sweep_finished(self, error, path):
+        self.busy = False
+        self.update_buttons()
+        if error:
+            messagebox.showerror("Sweep", f"Measurement failed:\n{error}")
+        else:
+            log.info("Saved %s", path)
+            messagebox.showinfo("Sweep", f"Done. Report saved to {path}")
+
+    # --- manual mux control -----------------------------------------------
+    def _manual_mux(self, action):
+        if self.mux is None:
+            messagebox.showwarning("Multiplexer", "Connect the mux first.")
+            return
+        if self.busy:
+            return
+        action(self.muxnum.get() - 1)
 
     def muxon(self):
-        pass
+        self._manual_mux(lambda p: self.mux.pixel_on(p))
 
     def muxoff(self):
-        pass
+        self._manual_mux(lambda p: self.mux.pixel_off(p))
 
     def start_manual_sweeping(self):
-        pass
-
-    def comval(self, option):
-        pass
+        pass  # not implemented yet (same as original)
 
 
 if __name__ == "__main__":
-    app = DesignNewApp()
-    app.run()
-    ser.close()
-    keithley.close()
-
-
-
-
-
-
-
-
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    DesignNewApp().run()

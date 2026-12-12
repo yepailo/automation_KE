@@ -1,0 +1,8 @@
+pyvisa
+pyserial
+numpy
+matplotlib
+tabulate
+reportlab
+pypdf
+# pyvisa needs a VISA backend: NI-VISA, or install pyvisa-py
